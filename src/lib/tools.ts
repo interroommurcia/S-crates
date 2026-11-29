@@ -2,6 +2,7 @@ import type { Tool } from "@anthropic-ai/sdk/resources/messages";
 import { supabaseAdmin } from "./supabase-server";
 import { embedOne, embeddingsEnabled } from "./embeddings";
 import { financeTools, financeToolNames, runFinanceTool } from "./finance";
+import { trainingTools, trainingToolNames, runTrainingTool } from "./training/tools";
 
 const memoryTools: Tool[] = [
   {
@@ -105,7 +106,7 @@ const memoryTools: Tool[] = [
   },
 ];
 
-export const tools: Tool[] = [...memoryTools, ...financeTools];
+export const tools: Tool[] = [...memoryTools, ...financeTools, ...trainingTools];
 
 type ToolResult = { ok: true; data: unknown } | { ok: false; error: string };
 
@@ -115,6 +116,9 @@ export async function runTool(
 ): Promise<ToolResult> {
   if (financeToolNames.has(name)) {
     return runFinanceTool(name, input);
+  }
+  if (trainingToolNames.has(name)) {
+    return runTrainingTool(name, input);
   }
   try {
     switch (name) {

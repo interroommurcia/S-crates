@@ -4,6 +4,7 @@ import { retrieveRelevantFacts } from "./tools";
 import { retrieveRelevantDocs } from "./documents";
 import { getProtocolContext } from "./protocols";
 import type { Agent } from "./agents";
+import { COACH_PROMPT } from "./training/coach";
 
 const BASE_PROMPT = `Eres Socrates, el asistente personal de IA de tu usuario.
 
@@ -27,12 +28,16 @@ Contabilidad personal (tools):
 - Usa spending_report para resumenes ('como voy este mes', 'cuanto llevo gastado') y query_transactions para movimientos concretos.
 - Resuelve tu las fechas relativas ('ayer', 'el lunes') a formato YYYY-MM-DD antes de llamar.
 - Los importes son en euros.
-- Hay dos contabilidades: 'personal' y 'empresa'. Deduce cual por el contexto (material de oficina, clientes, facturas del negocio = empresa; compra del super, ocio = personal). Si es ambiguo y podria ser de empresa, pregunta antes de registrar. Por defecto personal.`;
+- Hay dos contabilidades: 'personal' y 'empresa'. Deduce cual por el contexto (material de oficina, clientes, facturas del negocio = empresa; compra del super, ocio = personal). Si es ambiguo y podria ser de empresa, pregunta antes de registrar. Por defecto personal.
+
+Entrenamiento, salud y nutricion (tools):
+- Eres tambien su entrenador personal y dietista. Para entrenos, rutinas, peso, medidas, comidas, sueno, pasos o lesiones usa las tools de entreno (get_training_context primero) y no remember_fact.`;
 
 export async function buildSystemPrompt(
   lastUserMessage: string,
   agent?: Agent | null,
-  projectId?: string | null
+  projectId?: string | null,
+  coach = false
 ): Promise<Anthropic.TextBlockParam[]> {
   // Agente de dialogo puro (sin tools): prompt minimo, sin memoria ni
   // protocolos ni embeddings. Mas economico y mantiene al agente aislado.
@@ -111,6 +116,12 @@ Fecha de hoy: ${new Date().toISOString().slice(0, 10)}.`;
 
   // Cache breakpoint tras todo lo estable: tools + base + protocolos + memoria estable.
   blocks[blocks.length - 1].cache_control = { type: "ephemeral" };
+
+  // Entrenador/dietista: solo cuando el tema lo pide. Bloque propio con su
+  // breakpoint para no invalidar la cache del prefijo al activarse.
+  if (coach && !agent) {
+    blocks.push({ type: "text", text: COACH_PROMPT, cache_control: { type: "ephemeral" } });
+  }
 
   // --- Parte VOLATIL (relevante a la consulta actual, fuera de cache) ---
   const extra = relevant.filter((f) => !stableSet.has(f.content));

@@ -9,6 +9,7 @@ import { buildSystemPrompt, type Mensaje } from "@/lib/socrates";
 import { supabaseAdmin } from "@/lib/supabase-server";
 import { tools, runTool } from "@/lib/tools";
 import { detectActiveAgent } from "@/lib/agents";
+import { isTrainingTopic } from "@/lib/training/coach";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -22,6 +23,8 @@ const AGENT_DEFAULT_MODEL = MODEL;
 // En modo proyecto (fuente cerrada de documentos) usamos el Haiku actual,
 // mas capaz y ~10x mas barato que el 4.5.
 const PROJECT_MODEL = "claude-haiku-5-5";
+// Entrenador/dietista. Para rutinas mas finas: "claude-sonnet-5-5" (mas caro).
+const COACH_MODEL = MODEL;
 const MAX_TOOL_ITERATIONS = 6;
 
 // Muletillas de estado que se emiten mientras Socrates usa una herramienta
@@ -74,7 +77,12 @@ export async function POST(req: Request) {
     // Modo proyecto (fuente cerrada): solo documentos, sin tools ni memoria, e
     // historial acotado. Un agente de dialogo puro mantiene su comportamiento.
     const projectMode = !!projectId && !(agent && !agent.useTools);
-    const systemPrompt = await buildSystemPrompt(lastUser, agent, projectId ?? null);
+    // Entrenador/dietista: se activa solo por tema (sin cambiar de modo).
+    const coach =
+      !agent &&
+      !projectMode &&
+      isTrainingTopic(messages.filter((m) => m.role === "user").map((m) => m.content));
+    const systemPrompt = await buildSystemPrompt(lastUser, agent, projectId ?? null, coach);
     // web_fetch (leer el documento completo) solo se habilita si el usuario lo
     // pide explicitamente: es lo lento y lo que causaba el timeout de Vercel.
     // Por defecto basta web_search (enlace + fragmento), que es rapido.
@@ -99,10 +107,14 @@ export async function POST(req: Request) {
         ]
       : agent && !agent.useTools
         ? []
-        : tools;
+        : coach
+          ? [...tools, { type: "web_search_20260209", name: "web_search", max_uses: 2 }]
+          : tools;
     const activeModel = projectMode
       ? PROJECT_MODEL
-      : agent?.model ?? AGENT_DEFAULT_MODEL;
+      : coach
+        ? COACH_MODEL
+        : agent?.model ?? AGENT_DEFAULT_MODEL;
     if (agent) console.log(`[agent] activo: ${agent.id} (modelo ${activeModel})`);
 
     // En modo proyecto acotamos el historial a los ultimos turnos: cada

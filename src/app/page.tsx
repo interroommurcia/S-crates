@@ -602,6 +602,12 @@ export default function Home() {
           Finanzas
         </Link>
         <Link
+          href="/salud"
+          className="text-sm text-neutral-400 hover:text-amber-500 transition-colors"
+        >
+          Salud
+        </Link>
+        <Link
           href="/calendario"
           className="text-sm text-neutral-400 hover:text-amber-500 transition-colors"
         >

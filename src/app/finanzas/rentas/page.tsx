@@ -2,6 +2,20 @@
 
 import { useEffect, useMemo, useState, useCallback } from "react";
 import Link from "next/link";
+import {
+  SERIES,
+  GRID,
+  AXIS,
+  INK,
+  INK_DIM,
+  CHART_FONT,
+  niceScale,
+  fmtTick,
+  barPath,
+  monthTick,
+  monthName,
+  useChartWidth,
+} from "@/lib/chart";
 
 type TxType = "income" | "expense" | "tax";
 
@@ -885,88 +899,177 @@ function FijosModal({
 }
 
 function NetChart({ data }: { data: NetPoint[] }) {
-  if (data.length === 0) {
-    return <p className="text-neutral-500 text-sm">Sin datos.</p>;
-  }
-  const GREEN = "#34d399";
-  const RED = "#fb7185";
-  const W = 680;
-  const H = 260;
-  const pad = { top: 30, bottom: 28, left: 10, right: 10 };
-  const range = Math.max(1, ...data.map((d) => Math.abs(d.net)));
+  const [hover, setHover] = useState<number | null>(null);
+  const { ref, width } = useChartWidth(320);
+
+  const POS = SERIES.income;
+  const NEG = SERIES.expense;
+  const W = width;
+  const H = 240;
+  const pad = { top: 16, bottom: 36, left: 56, right: 14 };
   const chartH = H - pad.top - pad.bottom;
-  const half = chartH / 2;
-  const y0 = pad.top + half;
-  const groupW = (W - pad.left - pad.right) / data.length;
-  const barW = Math.min(20, groupW * 0.5);
-  const y = (v: number) => y0 - (v / range) * half;
+  const chartW = Math.max(1, W - pad.left - pad.right);
 
-  const pts = data.map((d, i) => ({
-    x: pad.left + groupW * i + groupW / 2,
-    y: y(d.net),
-    net: d.net,
-  }));
+  // Dominio real [min(0,…), max(0,…)]: la escala simetrica dejaba media
+  // grafica vacia cuando todos los netos tenian el mismo signo.
+  const nets = data.map((d) => d.net);
+  const { min, max, ticks } = niceScale(
+    Math.min(0, ...(nets.length ? nets : [0])),
+    Math.max(0, ...(nets.length ? nets : [0]))
+  );
+  const span = max - min || 1;
+  const y = (v: number) => pad.top + chartH * (1 - (v - min) / span);
+  const y0 = y(0);
 
-  const monthLabel = (m: string) =>
-    new Date(`${m}-01T00:00:00Z`).toLocaleDateString("es-ES", { month: "short" });
+  const groupW = chartW / Math.max(1, data.length);
+  const barW = Math.max(3, Math.min(22, groupW * 0.5));
+  const cx = (i: number) => pad.left + groupW * i + groupW / 2;
+  const months = data.map((d) => d.month);
+
+  const hi = hover != null && hover >= 0 && hover < data.length ? hover : null;
+  const hd = hi != null ? data[hi] : null;
+
+  const pick = (clientX: number, target: SVGSVGElement) => {
+    const r = target.getBoundingClientRect();
+    const i = Math.floor(((clientX - r.left) * (W / r.width) - pad.left) / groupW);
+    setHover(i >= 0 && i < data.length ? i : null);
+  };
+  const onKey = (e: React.KeyboardEvent<SVGSVGElement>) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      const d = e.key === "ArrowRight" ? 1 : -1;
+      setHover((h) => Math.min(data.length - 1, Math.max(0, (h ?? (d > 0 ? -1 : data.length)) + d)));
+    } else if (e.key === "Escape") {
+      setHover(null);
+    }
+  };
+
+  const lastIdx = data.length - 1;
+  const tipLeft = hi != null ? Math.min(Math.max(cx(hi), 76), Math.max(76, W - 76)) : 0;
 
   return (
-    <div className="w-full overflow-x-auto">
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" style={{ minWidth: 560 }}>
-        {/* Línea cero */}
-        <line x1={pad.left} y1={y0} x2={W - pad.right} y2={y0} stroke="#3f3f46" strokeWidth={1} />
+    <div ref={ref} className="relative w-full">
+      {data.length === 0 ? (
+        <p className="text-neutral-500 text-sm">Sin datos.</p>
+      ) : (
+        <>
+          <svg
+            width={W}
+            height={H}
+            viewBox={`0 0 ${W} ${H}`}
+            role="img"
+            tabIndex={0}
+            aria-label={`Neto mensual de las rentas, ${data.length} meses. Usa las flechas para recorrer los meses.`}
+            className="block outline-none focus-visible:ring-1 focus-visible:ring-neutral-600 rounded"
+            style={{ touchAction: "pan-y" }}
+            onPointerMove={(e) => pick(e.clientX, e.currentTarget)}
+            onPointerDown={(e) => pick(e.clientX, e.currentTarget)}
+            onPointerLeave={() => setHover(null)}
+            onBlur={() => setHover(null)}
+            onKeyDown={onKey}
+          >
+            {ticks.map((t, i) => (
+              <g key={i}>
+                <line
+                  x1={pad.left}
+                  y1={y(t)}
+                  x2={W - pad.right}
+                  y2={y(t)}
+                  stroke={GRID}
+                  strokeWidth={1}
+                />
+                <text
+                  x={pad.left - 8}
+                  y={y(t) + 4}
+                  textAnchor="end"
+                  fontSize={CHART_FONT}
+                  fill={INK_DIM}
+                  className="tabular-nums"
+                >
+                  {fmtTick(t, i === ticks.length - 1)}
+                </text>
+              </g>
+            ))}
+            <line x1={pad.left} y1={y0} x2={W - pad.right} y2={y0} stroke={AXIS} strokeWidth={1} />
 
-        {/* Barras */}
-        {data.map((d, i) => {
-          const yv = y(d.net);
-          const pos = d.net >= 0;
-          return (
-            <rect
-              key={d.month}
-              x={pts[i].x - barW / 2}
-              y={pos ? yv : y0}
-              width={barW}
-              height={Math.max(1, Math.abs(yv - y0))}
-              rx={2}
-              fill={pos ? GREEN : RED}
-              opacity={0.3}
-            />
-          );
-        })}
+            {hi != null && (
+              <rect
+                x={pad.left + groupW * hi}
+                y={pad.top}
+                width={groupW}
+                height={chartH}
+                fill="#ffffff"
+                opacity={0.04}
+              />
+            )}
 
-        {/* Línea de evolución (verde por encima de 0, roja al bajar) */}
-        {pts.map((p, i) => {
-          if (i === 0) return null;
-          const prev = pts[i - 1];
-          const color = prev.net >= 0 && p.net >= 0 ? GREEN : RED;
-          return (
-            <line key={`l${i}`} x1={prev.x} y1={prev.y} x2={p.x} y2={p.y} stroke={color} strokeWidth={2} />
-          );
-        })}
+            {/* Una sola serie, una sola marca: la barra divergente. La linea,
+                los puntos y el numero en cada mes decian lo mismo tres veces. */}
+            {data.map((d, i) => (
+              <path
+                key={d.month}
+                d={barPath(cx(i) - barW / 2, barW, y(d.net), y0)}
+                fill={d.net >= 0 ? POS : NEG}
+              />
+            ))}
 
-        {/* Puntos y números */}
-        {pts.map((p, i) => {
-          const pos = p.net >= 0;
-          return (
-            <g key={`p${i}`}>
-              <circle cx={p.x} cy={p.y} r={3} fill={pos ? GREEN : RED} />
+            {data.map((d, i) => (
               <text
-                x={p.x}
-                y={pos ? p.y - 8 : p.y + 15}
+                key={`m-${d.month}`}
+                x={cx(i)}
+                y={H - 12}
                 textAnchor="middle"
-                fontSize="10"
-                fontWeight="600"
-                fill={pos ? GREEN : RED}
+                fontSize={CHART_FONT}
+                fill={INK}
               >
-                {Math.round(p.net)}
+                {monthTick(months, i)}
               </text>
-              <text x={p.x} y={H - 8} textAnchor="middle" fontSize="10" fill="#a3a3a3">
-                {monthLabel(data[i].month)}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
+            ))}
+
+            {/* Etiqueta directa solo en el ultimo mes. */}
+            <text
+              x={Math.min(cx(lastIdx), W - pad.right - 22)}
+              y={data[lastIdx].net >= 0 ? y(data[lastIdx].net) - 8 : y(data[lastIdx].net) + 15}
+              textAnchor="middle"
+              fontSize={CHART_FONT}
+              fill="#e5e5e5"
+              className="tabular-nums"
+            >
+              {fmtTick(data[lastIdx].net, true)}
+            </text>
+          </svg>
+
+          {hd && (
+            <div
+              className="pointer-events-none absolute top-1 z-10 -translate-x-1/2 rounded-lg border border-neutral-700 bg-neutral-950/95 px-3 py-2 text-[11px] shadow-xl"
+              style={{ left: tipLeft, minWidth: 140 }}
+            >
+              <p className="mb-1 font-medium text-neutral-200">{monthName(hd.month)}</p>
+              <div className="flex items-center justify-between gap-4">
+                <span className="flex items-center gap-1.5 text-neutral-400">
+                  <span
+                    className="w-2.5 h-2.5 rounded-sm inline-block"
+                    style={{ background: hd.net >= 0 ? POS : NEG }}
+                  />
+                  Neto
+                </span>
+                <span className="tabular-nums font-semibold text-neutral-100">{eur(hd.net)}</span>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-3 justify-center mt-3 text-[11px] text-neutral-400">
+            <span className="flex items-center gap-1.5">
+              <span className="w-3 h-3 rounded-sm inline-block" style={{ background: POS }} />
+              Neto positivo
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-3 h-3 rounded-sm inline-block" style={{ background: NEG }} />
+              Neto negativo
+            </span>
+          </div>
+        </>
+      )}
     </div>
   );
 }

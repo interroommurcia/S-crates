@@ -1,7 +1,22 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import Link from "next/link";
+import {
+  SERIES,
+  SURFACE,
+  GRID,
+  AXIS,
+  INK,
+  INK_DIM,
+  CHART_FONT,
+  niceScale,
+  fmtTick,
+  barPath,
+  monthTick,
+  monthName,
+  useChartWidth,
+} from "@/lib/chart";
 
 type TxType = "income" | "expense" | "tax";
 
@@ -98,6 +113,7 @@ export default function Finanzas() {
   const [showRecurring, setShowRecurring] = useState(false);
   const [editTx, setEditTx] = useState<Tx | null>(null);
   const [txFilter, setTxFilter] = useState<"todos" | "proximamente" | "fijos">("todos");
+  const [source, setSource] = useState<"todos" | keyof SourceBucket>("todos");
   const [movOpen, setMovOpen] = useState(true);
   const [showArchived, setShowArchived] = useState(false);
   const [archivedTxs, setArchivedTxs] = useState<Tx[]>([]);
@@ -123,6 +139,24 @@ export default function Finanzas() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // El origen (personal/empresa/rentas) es un filtro, no un apilado de tonos
+  // dentro de cada barra: personal/empresa/rentas son categorias sin orden
+  // natural, y la rampa de luminosidad dejaba el tramo oscuro casi invisible.
+  const hasBreakdown = series.some((d) => d.incomeBy || d.expenseBy);
+  const chartSeries = useMemo(
+    () =>
+      source === "todos"
+        ? series
+        : series.map((d) => ({
+            month: d.month,
+            income: d.incomeBy?.[source] ?? 0,
+            expense: d.expenseBy?.[source] ?? 0,
+            tax: 0,
+            projected: d.projected,
+          })),
+    [series, source]
+  );
 
   const loadArchived = useCallback(async () => {
     try {
@@ -276,27 +310,49 @@ export default function Finanzas() {
         </section>
 
         <section className="bg-neutral-900 rounded-2xl border border-neutral-800 p-5">
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <h2 className="text-sm font-semibold text-neutral-300">
               Evolución · ingresos, gastos e impuestos
             </h2>
-            {scope === "month" && (
-              <div className="inline-flex rounded-lg border border-neutral-800 bg-neutral-950 p-0.5">
-                {([6, 12] as const).map((r) => (
-                  <button
-                    key={r}
-                    onClick={() => setRange(r)}
-                    className={`px-3 py-1 rounded-md text-xs transition-colors ${
-                      range === r ? "bg-amber-600 text-white" : "text-neutral-400 hover:text-white"
-                    }`}
-                  >
-                    {r === 6 ? "6 meses" : "1 año"}
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {hasBreakdown && (
+                <div className="inline-flex rounded-lg border border-neutral-800 bg-neutral-950 p-0.5">
+                  {(["todos", "personal", "empresa", "rentas"] as const).map((s) => (
+                    <button
+                      key={s}
+                      onClick={() => setSource(s)}
+                      className={`px-2.5 py-1 rounded-md text-xs capitalize transition-colors ${
+                        source === s ? "bg-amber-600 text-white" : "text-neutral-400 hover:text-white"
+                      }`}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {scope === "month" && (
+                <div className="inline-flex rounded-lg border border-neutral-800 bg-neutral-950 p-0.5">
+                  {([6, 12] as const).map((r) => (
+                    <button
+                      key={r}
+                      onClick={() => setRange(r)}
+                      className={`px-3 py-1 rounded-md text-xs transition-colors ${
+                        range === r ? "bg-amber-600 text-white" : "text-neutral-400 hover:text-white"
+                      }`}
+                    >
+                      {r === 6 ? "6 meses" : "1 año"}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
-          <MonthlyChart data={series} accumulate={scope === "global"} />
+          <MonthlyChart data={chartSeries} accumulate={scope === "global"} />
+          {source !== "todos" && (
+            <p className="mt-2 text-center text-[11px] text-neutral-500">
+              Los impuestos no se desglosan por origen: en esta vista no se muestran.
+            </p>
+          )}
         </section>
 
         <section className="bg-neutral-900 rounded-2xl border border-neutral-800 p-5">
@@ -920,113 +976,67 @@ function NewTxForm({
   );
 }
 
-type SourceColors = Record<keyof SourceBucket, string>;
-const INCOME_SHADES: SourceColors = { personal: "#065f46", empresa: "#34d399", rentas: "#bbf7d0" };
-const EXPENSE_SHADES: SourceColors = { personal: "#9f1239", empresa: "#fb7185", rentas: "#fecdd3" };
-const SOURCE_ORDER: (keyof SourceBucket)[] = ["personal", "empresa", "rentas"];
-const SOURCE_LABEL: Record<keyof SourceBucket, string> = {
-  personal: "Personal",
-  empresa: "Empresa",
-  rentas: "Rentas",
-};
-const INCOME_BASE = "#34d399";
-const EXPENSE_BASE = "#fb7185";
-const TAX_BASE = "#fbbf24";
-const NET_COLOR = "#e5e5e5";
-const SEG_GAP = 1.5; // separador entre tramos apilados
+const INCOME_BASE = SERIES.income;
+const EXPENSE_BASE = SERIES.expense;
+const TAX_BASE = SERIES.tax;
+const NET_COLOR = SERIES.net;
 
 function MonthlyChart({ data, accumulate = false }: { data: SeriesPoint[]; accumulate?: boolean }) {
   const [visible, setVisible] = useState({ income: true, expense: true, tax: true, net: true });
   const [hover, setHover] = useState<number | null>(null);
+  const { ref, width } = useChartWidth(320);
   const toggle = (k: keyof typeof visible) => setVisible((v) => ({ ...v, [k]: !v[k] }));
 
-  if (data.length === 0) {
-    return <p className="text-neutral-500 text-sm">Sin datos.</p>;
-  }
-
-  const isConjunto = data.some((d) => d.incomeBy || d.expenseBy);
-  const W = 640;
+  // El viewBox va 1:1 con los pixeles reales: nada se reescala, asi que las
+  // fuentes se leen igual en movil y el tooltip se posiciona en px exactos.
+  const W = width;
   const H = 230;
-  const pad = { top: 14, bottom: 34, left: 54, right: 10 };
+  const pad = { top: 16, bottom: 38, left: 56, right: 14 };
   const chartH = H - pad.top - pad.bottom;
-  const chartW = W - pad.left - pad.right;
+  const chartW = Math.max(1, W - pad.left - pad.right);
 
+  const months = data.map((d) => d.month);
   const perMonthNet = data.map((d) => d.income - d.expense - d.tax);
   // En "global" la línea es el saldo acumulado (running total); si no, neto por mes.
   let run = 0;
   const net = accumulate ? perMonthNet.map((v) => (run += v)) : perMonthNet;
-  const barVals = data.flatMap((d) => [
-    visible.income ? d.income : 0,
-    visible.expense ? d.expense : 0,
-    visible.tax ? d.tax : 0,
-  ]);
-  const netVals = visible.net ? net : [0];
-  const max = Math.max(1, ...barVals, ...netVals);
-  const min = Math.min(0, ...netVals);
+  const barMax = Math.max(
+    0,
+    ...data.flatMap((d) => [
+      visible.income ? d.income : 0,
+      visible.expense ? d.expense : 0,
+      visible.tax ? d.tax : 0,
+    ])
+  );
+  const netVals = visible.net && net.length > 0 ? net : [0];
+  const { min, max, ticks } = niceScale(Math.min(0, ...netVals), Math.max(barMax, ...netVals));
   const span = max - min || 1;
   const y = (v: number) => pad.top + chartH * (1 - (v - min) / span);
   const baseY = y(0);
 
-  const groupW = chartW / data.length;
-  const barW = Math.min(18, groupW / 4.2);
+  const groupW = chartW / Math.max(1, data.length);
+  const barW = Math.max(3, Math.min(18, groupW / 4.2));
   const cx = (i: number) => pad.left + groupW * i + groupW / 2;
 
-  const ticks = Array.from({ length: 5 }, (_, i) => min + (span * i) / 4);
-  const fmtTick = (v: number) => {
-    const a = Math.abs(v);
-    if (a >= 1000) return `${(v / 1000).toLocaleString("es-ES", { maximumFractionDigits: 1 })}k`;
-    return `${Math.round(v)}`;
-  };
-  const monthLabel = (m: string) =>
-    new Date(`${m}-01T00:00:00Z`).toLocaleDateString("es-ES", { month: "short" });
+  // El indice de hover se acota al rango vigente: al cambiar 12 → 6 meses el
+  // indice anterior puede quedar fuera.
+  const hi = hover != null && hover >= 0 && hover < data.length ? hover : null;
+  const hd = hi != null ? data[hi] : null;
 
-  const rect = (
-    key: string,
-    xc: number,
-    yTop: number,
-    h: number,
-    color: string,
-    projected: boolean
-  ) => (
-    <rect
-      key={key}
-      x={xc}
-      y={yTop}
-      width={barW}
-      height={Math.max(0, h)}
-      rx={2}
-      fill={color}
-      fillOpacity={projected ? 0.4 : 1}
-      stroke={projected ? color : "none"}
-      strokeWidth={projected ? 0.75 : 0}
-      strokeDasharray={projected ? "2 1.5" : undefined}
-    />
-  );
-
-  const singleBar = (xc: number, v: number, color: string, projected: boolean, key: string) =>
-    v > 0 ? rect(key, xc, y(v), baseY - y(v), color, projected) : null;
-
-  const stackBar = (
-    xc: number,
-    buckets: SourceBucket,
-    palette: SourceColors,
-    projected: boolean,
-    kind: string
-  ) => {
-    let acc = 0;
-    return SOURCE_ORDER.map((k) => {
-      const v = buckets[k];
-      if (!(v > 0)) return null;
-      const yTop = y(acc + v);
-      const h = Math.max(0, y(acc) - y(acc + v) - SEG_GAP);
-      acc += v;
-      return rect(`${kind}-${k}`, xc, yTop, h, palette[k], projected);
-    });
-  };
+  const bar = (key: string, xc: number, v: number, color: string, projected: boolean) =>
+    v > 0 ? (
+      <path
+        key={key}
+        d={barPath(xc, barW, y(v), baseY)}
+        fill={color}
+        fillOpacity={projected ? 0.4 : 1}
+      />
+    ) : null;
 
   const netPts = net.map((v, i) => `${cx(i)},${y(v)}`);
-  const lastReal = data.findIndex((d) => d.projected);
-  const splitIdx = lastReal === -1 ? net.length : lastReal; // primer proyectado
+  const firstProj = data.findIndex((d) => d.projected);
+  const splitIdx = firstProj === -1 ? net.length : firstProj; // primer proyectado
+  const lastIdx = net.length - 1;
 
   const legendBtn = (k: keyof typeof visible, label: string, swatch: React.ReactNode) => (
     <button
@@ -1044,171 +1054,209 @@ function MonthlyChart({ data, accumulate = false }: { data: SeriesPoint[]; accum
     </button>
   );
 
-  const hd = hover != null ? data[hover] : null;
-  const tipLeftPct = hover != null ? (cx(hover) / W) * 100 : 0;
-  const tipShift = hover == null ? "-50%" : hover >= data.length - 2 ? "-88%" : hover <= 1 ? "-12%" : "-50%";
+  // Un unico manejador de puntero cubre raton y tactil (antes solo habia
+  // onMouseEnter, asi que en el movil no habia forma de leer los valores).
+  const pick = (clientX: number, target: SVGSVGElement) => {
+    const r = target.getBoundingClientRect();
+    const i = Math.floor(((clientX - r.left) * (W / r.width) - pad.left) / groupW);
+    setHover(i >= 0 && i < data.length ? i : null);
+  };
+  const onKey = (e: React.KeyboardEvent<SVGSVGElement>) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      const d = e.key === "ArrowRight" ? 1 : -1;
+      setHover((h) => Math.min(data.length - 1, Math.max(0, (h ?? (d > 0 ? -1 : data.length)) + d)));
+    } else if (e.key === "Escape") {
+      setHover(null);
+    }
+  };
+
+  const tipLeft = hi != null ? Math.min(Math.max(cx(hi), 76), Math.max(76, W - 76)) : 0;
 
   return (
-    <div className="relative w-full overflow-x-auto">
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        className="w-full"
-        style={{ minWidth: 480 }}
-        onMouseLeave={() => setHover(null)}
-      >
-        {ticks.map((t, i) => (
-          <g key={i}>
-            <line x1={pad.left} y1={y(t)} x2={W - pad.right} y2={y(t)} stroke="#262626" strokeWidth={1} />
-            <text x={pad.left - 6} y={y(t) + 3} textAnchor="end" fontSize="10" fill="#737373">
-              {fmtTick(t)}
-            </text>
-          </g>
-        ))}
-        {min < 0 && (
-          <line x1={pad.left} y1={baseY} x2={W - pad.right} y2={baseY} stroke="#525252" strokeWidth={1} />
-        )}
-
-        {hover != null && (
-          <rect
-            x={pad.left + groupW * hover}
-            y={pad.top}
-            width={groupW}
-            height={chartH}
-            fill="#ffffff"
-            opacity={0.04}
-          />
-        )}
-
-        {data.map((d, i) => {
-          const c = cx(i);
-          const proj = !!d.projected;
-          return (
-            <g key={d.month}>
-              {visible.income &&
-                (isConjunto && d.incomeBy
-                  ? stackBar(c - barW * 1.5 - 2, d.incomeBy, INCOME_SHADES, proj, "Ingresos")
-                  : singleBar(c - barW * 1.5 - 2, d.income, INCOME_BASE, proj, `inc-${i}`))}
-              {visible.expense &&
-                (isConjunto && d.expenseBy
-                  ? stackBar(c - barW / 2, d.expenseBy, EXPENSE_SHADES, proj, "Gastos")
-                  : singleBar(c - barW / 2, d.expense, EXPENSE_BASE, proj, `exp-${i}`))}
-              {visible.tax && singleBar(c + barW / 2 + 2, d.tax, TAX_BASE, proj, `tax-${i}`)}
-              <text x={c} y={H - 16} textAnchor="middle" fontSize="10" fill="#a3a3a3">
-                {monthLabel(d.month)}
-              </text>
-              {proj && (
-                <text x={c} y={H - 5} textAnchor="middle" fontSize="8" fill="#737373">
-                  proy.
+    <div ref={ref} className="relative w-full">
+      {data.length === 0 ? (
+        <p className="text-neutral-500 text-sm">Sin datos.</p>
+      ) : (
+        <>
+          <svg
+            width={W}
+            height={H}
+            viewBox={`0 0 ${W} ${H}`}
+            role="img"
+            tabIndex={0}
+            aria-label={`Evolución mensual de ingresos, gastos e impuestos. ${data.length} meses. Usa las flechas para recorrer los meses.`}
+            className="block outline-none focus-visible:ring-1 focus-visible:ring-neutral-600 rounded"
+            style={{ touchAction: "pan-y" }}
+            onPointerMove={(e) => pick(e.clientX, e.currentTarget)}
+            onPointerDown={(e) => pick(e.clientX, e.currentTarget)}
+            onPointerLeave={() => setHover(null)}
+            onBlur={() => setHover(null)}
+            onKeyDown={onKey}
+          >
+            {ticks.map((t, i) => (
+              <g key={i}>
+                <line
+                  x1={pad.left}
+                  y1={y(t)}
+                  x2={W - pad.right}
+                  y2={y(t)}
+                  stroke={GRID}
+                  strokeWidth={1}
+                />
+                <text
+                  x={pad.left - 8}
+                  y={y(t) + 4}
+                  textAnchor="end"
+                  fontSize={CHART_FONT}
+                  fill={INK_DIM}
+                  className="tabular-nums"
+                >
+                  {fmtTick(t, i === ticks.length - 1)}
                 </text>
-              )}
-            </g>
-          );
-        })}
-
-        {visible.net && (
-          <>
-            <polyline points={netPts.slice(0, splitIdx + 1).join(" ")} fill="none" stroke={NET_COLOR} strokeWidth={1.5} />
-            {splitIdx < net.length - 1 && (
-              <polyline
-                points={netPts.slice(splitIdx).join(" ")}
-                fill="none"
-                stroke={NET_COLOR}
-                strokeWidth={1.5}
-                strokeDasharray="4 3"
-                opacity={0.7}
+              </g>
+            ))}
+            {min < 0 && (
+              <line
+                x1={pad.left}
+                y1={baseY}
+                x2={W - pad.right}
+                y2={baseY}
+                stroke={AXIS}
+                strokeWidth={1}
               />
             )}
-            {net.map((v, i) => (
-              <circle key={i} cx={cx(i)} cy={y(v)} r={2.2} fill={NET_COLOR} />
-            ))}
-          </>
-        )}
 
-        {/* Zonas de hover por mes (encima de todo, transparentes) */}
-        {data.map((d, i) => (
-          <rect
-            key={`hit-${d.month}`}
-            x={pad.left + groupW * i}
-            y={pad.top}
-            width={groupW}
-            height={chartH}
-            fill="transparent"
-            onMouseEnter={() => setHover(i)}
-            onMouseMove={() => setHover(i)}
-          />
-        ))}
-      </svg>
-
-      {hd && (
-        <div
-          className="pointer-events-none absolute top-1 z-10 rounded-lg border border-neutral-700 bg-neutral-950/95 px-3 py-2 text-[11px] shadow-xl"
-          style={{ left: `${tipLeftPct}%`, transform: `translateX(${tipShift})`, minWidth: 140 }}
-        >
-          <p className="mb-1 font-medium text-neutral-200 capitalize">
-            {monthLabel(hd.month)}
-            {hd.projected ? <span className="text-neutral-500"> · proyección</span> : null}
-          </p>
-          <TipRow color={INCOME_BASE} label="Ingresos" value={hd.income} />
-          {isConjunto && hd.incomeBy && <TipBreakdown by={hd.incomeBy} palette={INCOME_SHADES} />}
-          <TipRow color={EXPENSE_BASE} label="Gastos" value={hd.expense} />
-          {isConjunto && hd.expenseBy && <TipBreakdown by={hd.expenseBy} palette={EXPENSE_SHADES} />}
-          <TipRow color={TAX_BASE} label="Impuestos" value={hd.tax} />
-          <div className="mt-1 border-t border-neutral-800 pt-1">
-            <TipRow
-              color={NET_COLOR}
-              label={accumulate ? "Saldo acum." : "Neto"}
-              value={accumulate && hover != null ? net[hover] : hd.income - hd.expense - hd.tax}
-              bold
-            />
-          </div>
-        </div>
-      )}
-
-      <div className="flex flex-wrap gap-2 justify-center mt-3 text-xs text-neutral-400">
-        {legendBtn(
-          "income",
-          "Ingresos",
-          <span className="w-3 h-3 rounded-sm inline-block" style={{ background: INCOME_BASE }} />
-        )}
-        {legendBtn(
-          "expense",
-          "Gastos",
-          <span className="w-3 h-3 rounded-sm inline-block" style={{ background: EXPENSE_BASE }} />
-        )}
-        {legendBtn(
-          "tax",
-          "Impuestos",
-          <span className="w-3 h-3 rounded-sm inline-block" style={{ background: TAX_BASE }} />
-        )}
-        {legendBtn(
-          "net",
-          accumulate ? "Saldo acum." : "Neto",
-          <span className="inline-block w-4 border-t-2 border-neutral-200" />
-        )}
-        <span className="flex items-center gap-1.5 px-2 py-0.5">
-          <span
-            className="w-3 h-3 rounded-sm inline-block border border-neutral-600 opacity-40"
-            style={{ background: "#9ca3af" }}
-          />
-          Proyección
-        </span>
-      </div>
-
-      {isConjunto && (
-        <p className="mt-2 text-center text-[11px] text-neutral-500">
-          Cada barra se divide por origen (de oscuro a claro):{" "}
-          {SOURCE_ORDER.map((k, i) => (
-            <span key={k} className="whitespace-nowrap">
-              <span
-                className="w-2.5 h-2.5 rounded-sm inline-block align-middle mr-1"
-                style={{ background: INCOME_SHADES[k] }}
+            {hi != null && (
+              <rect
+                x={pad.left + groupW * hi}
+                y={pad.top}
+                width={groupW}
+                height={chartH}
+                fill="#ffffff"
+                opacity={0.04}
               />
-              {SOURCE_LABEL[k]}
-              {i < SOURCE_ORDER.length - 1 ? " · " : ""}
+            )}
+
+            {data.map((d, i) => {
+              const c = cx(i);
+              const proj = !!d.projected;
+              return (
+                <g key={d.month}>
+                  {visible.income && bar(`inc-${i}`, c - barW * 1.5 - 2, d.income, INCOME_BASE, proj)}
+                  {visible.expense && bar(`exp-${i}`, c - barW / 2, d.expense, EXPENSE_BASE, proj)}
+                  {visible.tax && bar(`tax-${i}`, c + barW / 2 + 2, d.tax, TAX_BASE, proj)}
+                  <text
+                    x={c}
+                    y={H - 20}
+                    textAnchor="middle"
+                    fontSize={CHART_FONT}
+                    fill={INK}
+                  >
+                    {monthTick(months, i)}
+                  </text>
+                  {proj && (
+                    <text x={c} y={H - 7} textAnchor="middle" fontSize={9} fill={INK_DIM}>
+                      proy.
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+
+            {visible.net && (
+              <>
+                <polyline
+                  points={netPts.slice(0, splitIdx + 1).join(" ")}
+                  fill="none"
+                  stroke={NET_COLOR}
+                  strokeWidth={2}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+                {splitIdx < net.length - 1 && (
+                  <polyline
+                    points={netPts.slice(splitIdx).join(" ")}
+                    fill="none"
+                    stroke={NET_COLOR}
+                    strokeWidth={2}
+                    strokeDasharray="4 3"
+                    strokeLinecap="round"
+                    opacity={0.7}
+                  />
+                )}
+                {/* Marcador solo en el ultimo punto y en el mes activo: un
+                    punto en cada mes era ruido y quedaba por debajo de 8px. */}
+                {[lastIdx, hi].map((i) =>
+                  i == null || i < 0 ? null : (
+                    <circle
+                      key={`dot-${i}`}
+                      cx={cx(i)}
+                      cy={y(net[i])}
+                      r={4}
+                      fill={NET_COLOR}
+                      stroke={SURFACE}
+                      strokeWidth={2}
+                    />
+                  )
+                )}
+              </>
+            )}
+          </svg>
+
+          {hd && hi != null && (
+            <div
+              className="pointer-events-none absolute top-1 z-10 -translate-x-1/2 rounded-lg border border-neutral-700 bg-neutral-950/95 px-3 py-2 text-[11px] shadow-xl"
+              style={{ left: tipLeft, minWidth: 140 }}
+            >
+              <p className="mb-1 font-medium text-neutral-200">
+                {monthName(hd.month)}
+                {hd.projected ? <span className="text-neutral-500"> · proyección</span> : null}
+              </p>
+              <TipRow color={INCOME_BASE} label="Ingresos" value={hd.income} />
+              <TipRow color={EXPENSE_BASE} label="Gastos" value={hd.expense} />
+              <TipRow color={TAX_BASE} label="Impuestos" value={hd.tax} />
+              <div className="mt-1 border-t border-neutral-800 pt-1">
+                <TipRow
+                  color={NET_COLOR}
+                  label={accumulate ? "Saldo acum." : "Neto"}
+                  value={accumulate ? net[hi] : hd.income - hd.expense - hd.tax}
+                  bold
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-2 justify-center mt-3 text-xs text-neutral-400">
+            {legendBtn(
+              "income",
+              "Ingresos",
+              <span className="w-3 h-3 rounded-sm inline-block" style={{ background: INCOME_BASE }} />
+            )}
+            {legendBtn(
+              "expense",
+              "Gastos",
+              <span className="w-3 h-3 rounded-sm inline-block" style={{ background: EXPENSE_BASE }} />
+            )}
+            {legendBtn(
+              "tax",
+              "Impuestos",
+              <span className="w-3 h-3 rounded-sm inline-block" style={{ background: TAX_BASE }} />
+            )}
+            {legendBtn(
+              "net",
+              accumulate ? "Saldo acum." : "Neto",
+              <span className="inline-block w-4 border-t-2 border-neutral-200" />
+            )}
+            <span className="flex items-center gap-1.5 px-2 py-0.5">
+              <span
+                className="w-3 h-3 rounded-sm inline-block border border-neutral-600 opacity-40"
+                style={{ background: "#9ca3af" }}
+              />
+              Proyección
             </span>
-          ))}
-          <span className="text-neutral-600"> (mismos tonos en gastos, en rojo)</span>
-        </p>
+          </div>
+        </>
       )}
     </div>
   );
@@ -1238,23 +1286,6 @@ function TipRow({
   );
 }
 
-function TipBreakdown({ by, palette }: { by: SourceBucket; palette: SourceColors }) {
-  const rows = SOURCE_ORDER.filter((k) => by[k] > 0);
-  if (rows.length === 0) return null;
-  return (
-    <div className="mb-0.5 ml-4 space-y-0.5">
-      {rows.map((k) => (
-        <div key={k} className="flex items-center justify-between gap-4 text-neutral-500">
-          <span className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-sm inline-block" style={{ background: palette[k] }} />
-            {SOURCE_LABEL[k]}
-          </span>
-          <span className="tabular-nums">{eur(by[k])}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
 
 function RecurringModal({
   defaultLedger,

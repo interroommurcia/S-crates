@@ -1571,23 +1571,42 @@ const COLOR_CYCLE = ["amber", "rose", "sky", "emerald"];
 
 const TRASH_DAYS = 3;
 
-// Nota-tabla: se guarda como una nota normal con color "table" y el contenido
-// es un JSON con las filas. Columnas fijas de facturación por inmueble.
-const TABLE_COLS = ["Ref. Catastral", "Cliente", "E/P", "Fac. Env.", "Cobrado"] as const;
-type TableRow = { ref: string; cliente: string; ep: string; fac: string; cobrado: string };
+// Nota-tabla: se guarda como una nota normal cuyo "color" es el tipo de tabla
+// y el contenido es un JSON con las filas. Cada tipo tiene columnas fijas.
+type TableKind = "table" | "ofertas";
 
-function emptyRow(): TableRow {
-  return { ref: "", cliente: "", ep: "", fac: "", cobrado: "" };
+const TABLE_KINDS = {
+  table: {
+    titulo: "Facturación por inmueble",
+    cols: ["Ref. Catastral", "Cliente", "E/P", "Fac. Env.", "Cobrado"],
+    keys: ["ref", "cliente", "ep", "fac", "cobrado"],
+  },
+  ofertas: {
+    titulo: "Mesa De Ofertas Clientes",
+    cols: ["Cliente", "Inmueble", "Oferta", "Estado", "Fecha"],
+    keys: ["cliente", "inmueble", "oferta", "estado", "fecha"],
+  },
+} as const satisfies Record<string, { titulo: string; cols: string[]; keys: string[] }>;
+
+const TABLE_KIND_LIST = ["table", "ofertas"] as const;
+const isTableKind = (color: string): color is TableKind =>
+  (TABLE_KIND_LIST as readonly string[]).includes(color);
+const otherKind = (k: TableKind): TableKind => (k === "table" ? "ofertas" : "table");
+
+type TableRow = Record<string, string>;
+
+function emptyRow(kind: TableKind): TableRow {
+  return Object.fromEntries(TABLE_KINDS[kind].keys.map((k) => [k, ""]));
 }
 
-function parseRows(content: string): TableRow[] {
+function parseRows(content: string, kind: TableKind): TableRow[] {
   try {
     const r = JSON.parse(content);
     if (Array.isArray(r) && r.length) return r as TableRow[];
   } catch {
     /* contenido vacío o inválido */
   }
-  return [emptyRow()];
+  return [emptyRow(kind)];
 }
 
 function NoteTable({
@@ -1599,22 +1618,23 @@ function NoteTable({
   onSave: (id: string, content: string) => void;
   onRemove: (id: string) => void;
 }) {
-  const [rows, setRows] = useState<TableRow[]>(() => parseRows(note.content));
-  const keys = ["ref", "cliente", "ep", "fac", "cobrado"] as const;
+  const kind: TableKind = isTableKind(note.color) ? note.color : "table";
+  const { titulo, cols, keys } = TABLE_KINDS[kind];
+  const [rows, setRows] = useState<TableRow[]>(() => parseRows(note.content, kind));
 
   const persist = (next: TableRow[]) => {
     setRows(next);
     onSave(note.id, JSON.stringify(next));
   };
-  const setCell = (i: number, key: keyof TableRow, value: string) =>
+  const setCell = (i: number, key: string, value: string) =>
     persist(rows.map((r, idx) => (idx === i ? { ...r, [key]: value } : r)));
-  const addRow = () => persist([...rows, emptyRow()]);
+  const addRow = () => persist([...rows, emptyRow(kind)]);
   const delRow = (i: number) => persist(rows.filter((_, idx) => idx !== i) || []);
 
   return (
     <div className="w-full rounded-lg border border-neutral-700 bg-neutral-950/60 p-3">
       <div className="mb-2 flex items-center justify-between">
-        <span className="text-xs font-medium text-neutral-400">Facturación por inmueble</span>
+        <span className="text-xs font-medium text-neutral-400">{titulo}</span>
         <button
           onClick={() => onRemove(note.id)}
           className="text-xs text-neutral-500 hover:text-rose-400 transition-colors"
@@ -1627,7 +1647,7 @@ function NoteTable({
         <table className="w-full border-collapse text-sm">
           <thead>
             <tr className="text-left text-neutral-400">
-              {TABLE_COLS.map((c) => (
+              {cols.map((c) => (
                 <th key={c} className="border-b border-neutral-700 px-2 py-1.5 font-medium whitespace-nowrap">
                   {c}
                 </th>
@@ -1642,7 +1662,7 @@ function NoteTable({
                   <td key={k} className="border-b border-neutral-800 px-1 py-0.5">
                     <textarea
                       rows={1}
-                      value={row[k]}
+                      value={row[k] ?? ""}
                       onChange={(e) => {
                         setCell(i, k, e.target.value);
                         e.target.style.height = "auto";
@@ -1692,6 +1712,8 @@ function NotesPostit() {
   const [trash, setTrash] = useState<Note[]>([]);
   const [open, setOpen] = useState(true);
   const [view, setView] = useState<"notes" | "trash">("notes");
+  // Solo se ve una tabla a la vez; el boton alterna entre los dos tipos.
+  const [tableKind, setTableKind] = useState<TableKind>("table");
 
   const load = useCallback(async () => {
     try {
@@ -1791,7 +1813,14 @@ function NotesPostit() {
           {view === "notes" && (
             <>
               <button
-                onClick={() => add("table", JSON.stringify([emptyRow()]))}
+                onClick={() => setTableKind(otherKind)}
+                title="Cambiar de tabla"
+                className="rounded-lg border border-neutral-700 px-3 py-1.5 text-xs font-medium text-neutral-300 hover:bg-neutral-800 transition-colors"
+              >
+                {TABLE_KINDS[otherKind(tableKind)].titulo} ⇄
+              </button>
+              <button
+                onClick={() => add(tableKind, JSON.stringify([emptyRow(tableKind)]))}
                 className="rounded-lg bg-neutral-700 hover:bg-neutral-600 px-3 py-1.5 text-xs font-medium transition-colors"
               >
                 + Tabla
@@ -1812,13 +1841,19 @@ function NotesPostit() {
           <p className="text-neutral-500 text-sm">Sin notas. Añade un post-it.</p>
         ) : (
           <div className="space-y-4">
-            {notes
-              .filter((n) => n.color === "table")
-              .map((n) => (
-                <NoteTable key={n.id} note={n} onSave={save} onRemove={remove} />
-              ))}
+            {notes.filter((n) => n.color === tableKind).length === 0 ? (
+              <p className="text-neutral-500 text-sm">
+                Sin tablas en «{TABLE_KINDS[tableKind].titulo}». Pulsa + Tabla para crear una.
+              </p>
+            ) : (
+              notes
+                .filter((n) => n.color === tableKind)
+                .map((n) => (
+                  <NoteTable key={n.id} note={n} onSave={save} onRemove={remove} />
+                ))
+            )}
             <div className="flex flex-wrap gap-4">
-            {notes.filter((n) => n.color !== "table").map((n, i) => (
+            {notes.filter((n) => !isTableKind(n.color)).map((n, i) => (
               <div
                 key={n.id}
                 className={`group relative w-44 h-44 rounded-sm p-3 shadow-lg ${
